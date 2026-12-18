@@ -356,18 +356,20 @@ function fromCatalog(models){
 // 📦 Packs : plusieurs pièces précises à un prix spécial (créés dans Atelier Stock)
 const PACK_CAT = '📦 باكات';
 let staticPacks = [];
-function packModels(list){
+// un pack = des modèles : on montre toutes les couleurs EN STOCK de chaque modèle
+function packModels(list, models){
+  const byId = {}; (models || []).forEach(m=> byId[m.id] = m);
   return (list || []).map(pk=>{
     const price = Number(pk.price) || 0;
-    const partName = pt => (pt.q > 1 ? pt.q + '× ' : '') + pt.name + (pt.color ? ' — ' + pt.color : '');
+    const ms = (pk.models || []).map(id=> byId[id]);
+    if(!ms.length || ms.some(m=> !m)) return null;   // un modèle épuisé → pack caché
     const pieces = [];
     if(pk.img && pk.img.t) pieces.push({img:pk.img.t, full:pk.img.f || pk.img.t, sw:pk.img.s || pk.img.t, q:pk.img.q, color:'الباك كامل', price, qty:99, code:'pack-' + pk.id});
-    (pk.parts || []).forEach(pt=> pieces.push({img:pt.t, full:pt.f || pt.t, sw:pt.s || pt.t, q:pt.qi, color:partName(pt), price, qty:99, code:pt.k}));
-    if(!pieces.length) return null;
-    const contents = (pk.parts || []).map(partName).join(' + ');
+    ms.forEach(m=> m.pieces.forEach(x=> pieces.push({...x, color:m.name + (x.color ? ' — ' + x.color : ''), price, qty:99})));
+    const contents = ms.map(m=> m.name).join(' + ');
     return {id:'pack-' + pk.id, isPack:true, cat:PACK_CAT, order:pk.order || 0, name:pk.name, pieces,
-      partsCount:(pk.parts || []).reduce((t,pt)=> t + (Number(pt.q) || 1), 0), contents,
-      minPrice:price, maxPrice:price, bundle:null, search:(pk.name + ' باك pack ' + contents).toLowerCase()};
+      partsCount:ms.length, contents, minPrice:price, maxPrice:price, bundle:null,
+      search:(pk.name + ' باك pack ' + contents).toLowerCase()};
   }).filter(Boolean);
 }
 
@@ -395,7 +397,7 @@ function renderChips(){
 }
 
 // offre lot : ex « 4 بـ 1000 دج — اختاري الألوان »
-const offerHtml = m => m.isPack ? '<div class="offer">📦 فيه: ' + esc(m.contents) + '</div>' : (m.bundle && m.bundle.n >= 2 && m.bundle.p > 0)
+const offerHtml = m => m.isPack ? '<div class="offer">📦 فيه: ' + esc(m.contents) + ' <small>— اختاري اللون لي تحبي في كل موديل</small></div>' : (m.bundle && m.bundle.n >= 2 && m.bundle.p > 0)
   ? '<div class="offer">🎁 ' + m.bundle.n + ' بـ <bdi dir="ltr">' + money(m.bundle.p) + '</bdi> دج <small>— خلطي الموديلات والألوان لي تحبي</small></div>' : '';
 const priceHtml = m => (m.minPrice !== m.maxPrice ? '<small>من</small>' : '')
   + '<bdi dir="ltr">' + money(m.minPrice) + '</bdi><small>دج</small>';
@@ -433,12 +435,12 @@ function renderGrid(){
       <div class="thumb">
         <img alt="${esc(m.name)}" loading="lazy">
         ${last ? '<span class="tag-last">آخر القطع</span>' : ''}
-        ${m.isPack ? '<span class="colors-badge">📦 ' + m.partsCount + ' قطع</span>' : (n > 1 ? '<span class="colors-badge">' + n + ' ألوان</span>' : '')}
+        ${m.isPack ? '<span class="colors-badge">📦 ' + m.partsCount + ' موديلات</span>' : (n > 1 ? '<span class="colors-badge">' + n + ' ألوان</span>' : '')}
       </div>
       <div class="body">
         <div class="cat">${esc(m.cat)}</div>
         <div class="name">${esc(m.name)}</div>
-        ${n > 1 ? '<button class="swatches"><span class="dots">' + sw + '</span><span class="see">' + (m.isPack ? 'شوفي القطع' : 'شوفي الألوان') + '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg></span></button>' : ''}
+        ${n > 1 ? '<button class="swatches"><span class="dots">' + sw + '</span><span class="see">' + (m.isPack ? 'شوفي الموديلات' : 'شوفي الألوان') + '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg></span></button>' : ''}
         <div class="price-row"><div class="price">${priceHtml(m)}</div></div>
         ${offerHtml(m)}
         <div class="actions">
@@ -478,7 +480,7 @@ function openModel(m){
   curModel = m;
   $('sh-title').textContent = m.name;
   const n = m.pieces.length;
-  $('sh-label').textContent = m.isPack ? 'محتوى الباك' : (n > 1 ? 'الألوان المتوفرة (' + n + ')' : '');
+  $('sh-label').textContent = m.isPack ? 'الموديلات والألوان المتوفرة' : (n > 1 ? 'الألوان المتوفرة (' + n + ')' : '');
   const th = $('sh-thumbs'); th.innerHTML = ''; th.style.display = (n > 1 || m.isPack) ? 'flex' : 'none';
   m.pieces.forEach((x,k)=>{
     const d = document.createElement('div');
@@ -746,25 +748,11 @@ async function applyLight(){
     }
     if(pieces.length) models.push({id, cat:it.cat, order:it.o, name:it.n, pieces, bundle: it.b || null});
   }
-  // 📦 packs : disponibles seulement si chaque pièce est encore en stock (quantités en direct)
-  const qOf = {}; Object.values(light.items || {}).forEach(it=> (it.pieces || []).forEach(x=> qOf[x.k] = x.q));
-  const imgOf = {}; models.forEach(m=> m.pieces.forEach(x=> imgOf[x.code] = x));
+  // 📦 packs en direct (stock léger) ; sinon ceux du catalogue
   const sp = {}; staticPacks.forEach(p=> sp[p.id] = p);
-  const livePacks = [];
-  (Array.isArray(light.packs) ? light.packs : staticPacks.map(p=> ({id:p.id, n:p.name, p:p.price, o:p.order, parts:p.parts.map(x=> ({k:x.k, q:x.q, n:x.name, c:x.color}))}))).forEach(lp=>{
-    const need = {}; let ok = (lp.parts || []).length > 0;
-    const known = {}; ((sp[lp.id] || {}).parts || []).forEach(x=> known[x.k] = x);
-    const parts = (lp.parts || []).map(x=>{
-      need[x.k] = (need[x.k] || 0) + (Number(x.q) || 1);
-      if(!((qOf[x.k] || 0) >= need[x.k])) ok = false;
-      const k = known[x.k], im = imgOf[x.k];
-      const t = k ? k.t : (im && im.t), f = k ? k.f : (im && im.f);
-      if(!t) ok = false;
-      return {k:x.k, q:Number(x.q) || 1, name:x.n, color:x.c || '', t, f, s:k ? k.s : t, qi:k ? k.qi : (im && im.q)};
-    });
-    if(ok) livePacks.push({id:lp.id, name:lp.n, price:lp.p, order:lp.o || 0, img:(sp[lp.id] || {}).img || null, parts});
-  });
-  show(fromCatalog(models.sort((a,b)=> a.order - b.order)).concat(packModels(livePacks)));
+  const livePacks = Array.isArray(light.packs) ? light.packs.filter(lp=> Array.isArray(lp.m)).map(lp=> ({id:lp.id, name:lp.n, price:lp.p, order:lp.o || 0, img:(sp[lp.id] || {}).img || null, models:lp.m})) : staticPacks;
+  const live = fromCatalog(models.sort((a,b)=> a.order - b.order));
+  show(live.concat(packModels(livePacks, live)));
 }
 
 fetch('catalog.json', {cache:'no-cache'})
@@ -773,7 +761,8 @@ fetch('catalog.json', {cache:'no-cache'})
     catOrder = c.cats || []; setLogo(c.logo);
     staticModels = c.models || [];
     staticPacks = c.packs || [];
-    show(fromCatalog(staticModels).concat(packModels(staticPacks)));
+    const base = fromCatalog(staticModels);
+    show(base.concat(packModels(staticPacks, base)));
     applyLight();
     setInterval(applyLight, 30000);
     document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) applyLight(); });

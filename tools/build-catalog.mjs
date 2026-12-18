@@ -84,7 +84,6 @@ async function main() {
   if (!products.length) throw new Error('Aucun produit lu — catalogue non modifié par sécurité');
 
   const models = [];
-  const byKey = {};   // clé de pièce (code) → photos déjà faites, pour les packs
   for (const p of products.sort((a, b) => (a.order || 0) - (b.order || 0))) {
     if (!p || !p.id) continue;
     const raw = [{ src: p, qty: p.qty, price: p.price, code: p.code, color: p.colorName || '' }];
@@ -103,7 +102,6 @@ async function main() {
       if (!im) continue;
       pieces.push({ s: im.s, t: im.t, f: im.h, ...(im.q ? { q: im.q } : {}), color: pc.color || `لون ${pieces.length + 1}`,
         price: Number(pc.price) || 0, qty: Number(pc.qty) || 0, code: String(pc.code || '') });
-      byKey[String(pc.code || `${p.id}-0`)] = { piece: pieces[pieces.length - 1], name: p.name || '' };
     }
     if (!pieces.length) continue;
     const bundle = (p.bundle && p.bundle.n >= 2 && p.bundle.price > 0) ? { n: p.bundle.n, p: p.bundle.price } : null;
@@ -116,36 +114,18 @@ async function main() {
     if (im) logo = im.logo;
   }
 
-  // 📦 packs : affichés seulement si TOUTES leurs pièces sont en stock
+  // 📦 packs : des MODÈLES (la cliente choisit les couleurs) ; affiché si chaque modèle a au moins une couleur en stock
   const packs = [];
   for (const pk of ((packsDoc && Array.isArray(packsDoc.list)) ? packsDoc.list : [])) {
     if (!pk || !pk.id || !(Number(pk.price) > 0)) continue;
-    const parts = []; let ok = true; const need = {};
-    for (const it of (pk.items || [])) {
-      const p = products.find(x => x && x.id === it.productId);
-      if (!p) { ok = false; break; }
-      let ci = (it.colorIndex === undefined || it.colorIndex === null) ? null : Number(it.colorIndex);
-      if (it.code) {
-        if (String(p.code || '') === String(it.code)) ci = null;
-        else { const k = (p.colors || []).findIndex(c => c && String(c.code || '') === String(it.code)); if (k >= 0) ci = k; }
-      }
-      const c = ci !== null ? (p.colors || [])[ci] : null;
-      if (ci !== null && !c) { ok = false; break; }
-      const key = c ? String(c.code || `${p.id}-${ci + 1}`) : String(p.code || `${p.id}-0`);
-      const q = Math.max(1, parseInt(it.qty, 10) || 1);
-      need[key] = (need[key] || 0) + q;
-      const stock = Number(c ? c.qty : p.qty) || 0;
-      const known = byKey[key];
-      if (!known || stock < need[key]) { ok = false; break; }
-      parts.push({ k: key, q, name: p.name || '', color: (c ? c.name : p.colorName) || '', s: known.piece.s, t: known.piece.t, f: known.piece.f, ...(known.piece.q ? { qi: known.piece.q } : {}) });
-    }
-    if (!ok || !parts.length) continue;
+    const ids = [...new Set((pk.items || []).map(it => it && it.productId).filter(Boolean))];
+    if (ids.length < 1 || !ids.every(id => models.some(m => m.id === id))) continue;
     let img = null;
     if (pk.img) {
       const im = await images(await fullOf(pk), [['s', 96, 60], ['t', 480, 70], ['h', 1200, 90], ['q', 800, 82]]);
       if (im) img = { s: im.s, t: im.t, f: im.h, q: im.q };
     }
-    packs.push({ id: pk.id, name: pk.name || '', price: Number(pk.price) || 0, order: pk.order || 0, img, parts });
+    packs.push({ id: pk.id, name: pk.name || '', price: Number(pk.price) || 0, order: pk.order || 0, img, models: ids });
   }
 
   const catalog = { cats: (cats && Array.isArray(cats.list)) ? cats.list : [], logo, models, packs };
