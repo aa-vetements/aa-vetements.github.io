@@ -78,6 +78,39 @@ async function images(dataUrl, sizes) {
   return out;
 }
 
+// collage 4:5 (comme les vignettes) : modèles répartis en rangées, ex. 5 → 2 en haut + 3 en bas
+async function packCollage(files) {
+  files = files.filter(f => f && existsSync(f));
+  if (!files.length) return null;
+  const h = createHash('sha1').update('collage-v1|' + files.join('|')).digest('hex').slice(0, 14);
+  const W = 1200, H = 1500, GAP = 8, n = files.length;
+  const rows = n <= 2 ? 1 : n <= 6 ? 2 : 3, per = [];
+  for (let r = 0, left = n; r < rows; r++) { const k = Math.floor(left / (rows - r)); per.push(k); left -= k; }
+  const out = {}, big = `${IMG_DIR}/${h}-h.webp`;
+  if (!existsSync(big)) {
+    const tiles = []; let idx = 0;
+    const rh = Math.floor((H - GAP * (rows + 1)) / rows);
+    for (let r = 0; r < rows; r++) {
+      const cw = Math.floor((W - GAP * (per[r] + 1)) / per[r]);
+      for (let c = 0; c < per[r]; c++, idx++) {
+        const input = await sharp(files[idx]).resize({ width: cw, height: rh, fit: 'cover', position: 'attention' }).toBuffer();
+        tiles.push({ input, left: GAP + c * (cw + GAP), top: GAP + r * (rh + GAP) });
+      }
+    }
+    await sharp({ create: { width: W, height: H, channels: 3, background: '#ffffff' } }).composite(tiles).webp({ quality: 88 }).toFile(big);
+  }
+  used.add(big); out.f = big;
+  for (const [tag, w, q] of [['s', 96, 60], ['t', 480, 72]]) {
+    const file = `${IMG_DIR}/${h}-${tag}.webp`; used.add(file);
+    if (!existsSync(file)) await sharp(big).resize({ width: w }).webp({ quality: q }).toFile(file);
+    out[tag] = file;
+  }
+  const q = `${IMG_DIR}/${h}-q.jpg`; used.add(q);
+  if (!existsSync(q)) await sharp(big).resize({ width: 800, height: 800, fit: 'contain', background: '#ffffff' }).flatten({ background: '#ffffff' }).jpeg({ quality: 82, mozjpeg: true }).toFile(q);
+  out.q = q;
+  return out;
+}
+
 async function main() {
   mkdirSync(IMG_DIR, { recursive: true });
   const [products, cats, settings, packsDoc] = await Promise.all([getProducts(), getDoc('meta/categories'), getDoc('meta/settings'), getDoc('meta/packs').catch(() => null)]);
@@ -120,8 +153,9 @@ async function main() {
     if (!pk || !pk.id || !(Number(pk.price) > 0)) continue;
     const ids = [...new Set((pk.items || []).map(it => it && it.productId).filter(Boolean))];
     if (ids.length < 1 || !ids.every(id => models.some(m => m.id === id))) continue;
-    let img = null;
-    if (pk.img) {
+    // photo du pack = collage automatique des modèles (1re couleur en stock de chacun)
+    let img = await packCollage(ids.map(id => models.find(m => m.id === id).pieces[0].f));
+    if (!img && pk.img) {
       const im = await images(await fullOf(pk), [['s', 96, 60], ['t', 480, 70], ['h', 1200, 90], ['q', 800, 82]]);
       if (im) img = { s: im.s, t: im.t, f: im.h, q: im.q };
     }
