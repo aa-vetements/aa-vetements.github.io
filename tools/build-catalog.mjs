@@ -6,15 +6,20 @@
    La page charge ce petit fichier au lieu de toute la base (photos en
    pleine taille incluses), donc elle s'affiche beaucoup plus vite.
    Lancé toutes les 5 min par .github/workflows/build-catalog.yml
+
+   Lectures Firebase (limite gratuite : 50 000 par jour) :
+   - à chaque passage : 4 petits documents ; si le stock, les packs, les catégories et les réglages n'ont pas bougé, on s'arrête là ;
+   - relecture des produits si quelque chose a changé, et au moins toutes les 30 min (photo remplacée) ;
+   - une photo déjà compressée n'est jamais relue (mémoire .state/state.json, gardée entre les passages par GitHub).
    ===================================================================== */
-import { writeFileSync, readFileSync, existsSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
+import { appendFileSync, writeFileSync, readFileSync, existsSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 
 const PROJECT = 'aa-inventaire';
 const KEY = 'AIzaSyAfMIEi1MynF82Jp1j1J1BFQM5w8182JTo';
 const BASE = `https://firestore.googleapis.com/v1/projects/${PROJECT}/databases/(default)/documents`;
-const IMG_DIR = 'img';
+const IMG_DIR = 'img', STATE_DIR = '.state', STATE = STATE_DIR + '/state.json', FULL_MS = 28 * 60000;
 
 function val(v) {
   if (!v) return null;
@@ -49,14 +54,26 @@ async function getProducts() {
 
 // photo complète : le produit ne garde qu'une miniature, la vraie photo est dans photos/{imgId}
 function fnv(s){ s = String(s || ''); let h = 2166136261; for(let i=0;i<s.length;i++){ h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h>>>0).toString(36) + s.length.toString(36); }
+let seen = {}, photos = {}, lost = 0, nRead = 0;   // seen : imgId → empreinte de la photo (passages d'avant), photos : ce passage
 async function fullOf(o){
   if(o && o.imgId && o.img && o.imgTh && fnv(o.img) === o.imgTh){
-    try{ const d = await getDoc('photos/' + o.imgId); if(d && d.d) return d.d; }catch(e){}
+    try{ nRead++; const d = await getDoc('photos/' + o.imgId); if(d && d.d) return d.d; }catch(e){ lost++; }
   }
   return o ? o.img : '';
 }
 
 const used = new Set();
+// photo d'une pièce : déjà compressée → fichiers réutilisés sans rien relire
+async function photoOf(o, sizes) {
+  const h = o && o.imgId && o.img && o.imgTh && fnv(o.img) === o.imgTh ? seen[o.imgId] : '';
+  if (h) {
+    const out = {}; for (const [tag] of sizes) out[tag] = `${IMG_DIR}/${h}-${tag}.${tag === 'q' ? 'jpg' : 'webp'}`;
+    if (Object.values(out).every(f => existsSync(f))) { Object.values(out).forEach(f => used.add(f)); photos[o.imgId] = h; return out; }
+  }
+  const full = await fullOf(o), im = await images(full, sizes);
+  if (im && o.imgId && full !== o.img) photos[o.imgId] = im.t.slice(IMG_DIR.length + 1).split('-')[0];
+  return im;
+}
 async function images(dataUrl, sizes) {
   const m = String(dataUrl || '').match(/^data:image\/[a-z+]+;base64,(.*)$/s);
   if (!m) return null;
@@ -113,7 +130,12 @@ async function packCollage(files) {
 
 async function main() {
   mkdirSync(IMG_DIR, { recursive: true });
-  const [products, cats, settings, packsDoc] = await Promise.all([getProducts(), getDoc('meta/categories'), getDoc('meta/settings'), getDoc('meta/packs').catch(() => null)]);
+  const [light, cats, settings, packsDoc] = await Promise.all([getDoc('meta/stockLight'), getDoc('meta/categories'), getDoc('meta/settings'), getDoc('meta/packs')]);
+  const key = createHash('sha1').update(JSON.stringify([light && light.data, cats, settings && settings.logoUrl, packsDoc])).digest('hex');
+  let st = {}; try { st = JSON.parse(readFileSync(STATE, 'utf8')); } catch (e) {}
+  if (light && light.data && st.key === key && Date.now() - st.at < FULL_MS && existsSync('catalog.json')) { console.log('Rien de nouveau (4 lectures)'); return; }
+  seen = st.photos || {};
+  const products = await getProducts();
   if (!products.length) throw new Error('Aucun produit lu — catalogue non modifié par sécurité');
 
   const models = [];
@@ -131,7 +153,7 @@ async function main() {
       // s = pastille couleur (minuscule), t = vignette de la grille, h = photo HD ouverte par la cliente
       const sizes = [['s', 96, 60], ['t', 480, 70], ['h', 1200, 90]];
       sizes.push(['q', 800, 82]);   // photo carrée (entière, fond blanc) de chaque couleur pour le chatbot
-      const im = await images(await fullOf(pc.src), sizes);
+      const im = await photoOf(pc.src, sizes);
       if (!im) continue;
       pieces.push({ s: im.s, t: im.t, f: im.h, ...(im.q ? { q: im.q } : {}), color: pc.color || `لون ${pieces.length + 1}`,
         price: Number(pc.price) || 0, qty: Number(pc.qty) || 0, code: String(pc.code || '') });
@@ -156,7 +178,7 @@ async function main() {
     // photo du pack = collage automatique des modèles (1re couleur en stock de chacun)
     let img = await packCollage(ids.map(id => models.find(m => m.id === id).pieces[0].f));
     if (!img && pk.img) {
-      const im = await images(await fullOf(pk), [['s', 96, 60], ['t', 480, 70], ['h', 1200, 90], ['q', 800, 82]]);
+      const im = await photoOf(pk, [['s', 96, 60], ['t', 480, 70], ['h', 1200, 90], ['q', 800, 82]]);
       if (im) img = { s: im.s, t: im.t, f: im.h, q: im.q };
     }
     packs.push({ id: pk.id, name: pk.name || '', price: Number(pk.price) || 0, order: pk.order || 0, img, models: ids });
@@ -172,10 +194,18 @@ async function main() {
     const path = `${IMG_DIR}/${f}`;
     if ((f.endsWith('.webp') || f.endsWith('.jpg')) && !used.has(path)) unlinkSync(path);
   }
-  console.log(`${models.length} modèles, ${packs.length} packs, ${models.reduce((t, m) => t + m.pieces.length, 0)} pièces en stock, ${json === prev ? 'aucun changement' : 'catalogue mis à jour'}`);
+  console.log(`${models.length} modèles, ${packs.length} packs, ${models.reduce((t, m) => t + m.pieces.length, 0)} pièces en stock, ${json === prev ? 'aucun changement' : 'catalogue mis à jour'}, ${products.length + nRead + 4} lectures`);
+  // une photo n'a pas pu être lue : pas de mémoire de ce passage, on recommence dans 5 min
+  mkdirSync(STATE_DIR, { recursive: true });
+  writeFileSync(STATE, JSON.stringify({ key: lost ? '' : key, at: Date.now(), photos }));
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, 'built=1\n');
 }
 
-main().catch(e => { console.error(e.message); process.exit(1); });
+main().catch(e => {
+  console.error(e.message);
+  if (/429/.test(e.message)) { console.log('Limite Firebase du jour atteinte : catalogue laissé tel quel, nouvel essai au prochain passage'); return; }
+  process.exit(1);
+});
 // rafraîchissement manuel du catalogue
 // rafraîchissement
 // vérification après migration des photos

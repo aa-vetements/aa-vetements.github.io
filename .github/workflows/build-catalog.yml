@@ -25,7 +25,14 @@ jobs:
           node-version: '20'
       - name: Installer sharp (compression des photos)
         run: npm install --no-save --no-package-lock sharp@0.33
+      - name: Mémoire du passage précédent (pour ne pas tout relire chez Firebase)
+        uses: actions/cache/restore@v4
+        with:
+          path: .state
+          key: catalogue-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: catalogue-
       - name: Construire le catalogue depuis Atelier Stock
+        id: cat
         run: node tools/build-catalog.mjs
       - name: Publier si quelque chose a changé
         run: |
@@ -36,3 +43,9 @@ jobs:
           git commit -m "Catalogue : stock mis à jour"
           for i in 1 2 3; do git pull --rebase -q && git push -q && exit 0; sleep 5; done
           exit 1
+      - name: Garder la mémoire de ce passage
+        if: steps.cat.outputs.built == '1'
+        uses: actions/cache/save@v4
+        with:
+          path: .state
+          key: catalogue-${{ github.run_id }}-${{ github.run_attempt }}
